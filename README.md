@@ -1,0 +1,276 @@
+# BeatViz — real-time audio visualizer & beat analyzer
+
+Low-latency spectrum, onset and tempo analysis of live audio (microphone, system/tab
+loopback, audio files or a built-in synthetic groove), rendered at display refresh rate
+with live telemetry.
+
+```
+npm install
+npm run dev          # http://localhost:5173  → pick a source
+npm test             # 62 unit/integration tests (Vitest, headless, deterministic)
+npm run analyze      # headless CLI: synthetic groove → BPM/onset/band report
+```
+
+Requires Node ≥ 18 and a Chromium-based browser (Chrome/Edge) for system-audio capture;
+Firefox/Safari work for microphone, file and synthetic sources.
+
+---
+
+## Stack choice — and why
+
+**TypeScript + Vite + Web Audio `AudioWorklet` + Canvas 2D**, tests in **Vitest**.
+
+| Concern | How this stack handles it |
+|---|---|
+| Setup friction | `npm install && npm run dev`. No native audio libraries, drivers, compilers or Python wheels. |
+| Capture latency | `AudioWorklet` runs on the browser's real-time audio thread in 128-frame quanta (2.7 ms @ 48 kHz) with `latencyHint: 'interactive'`. |
+| Lock-free hand-off | Worklet → render thread via an SPSC ring on a `SharedArrayBuffer` with `Atomics` (requires cross-origin isolation, configured in `vite.config.ts`). |
+| Cross-platform capture | `getUserMedia` (mic), `getDisplayMedia` (system loopback on Windows/ChromeOS, tab audio everywhere in Chromium), `decodeAudioData` (files). The OS audio stacks (WASAPI/CoreAudio/PulseAudio/PipeWire) are handled by the browser. |
+| Rendering | Canvas 2D (`desynchronized: true` low-latency hint) is plenty for ~200 primitives/frame at 60–144 Hz, and avoids a WebGL dependency. Rendering is isolated behind a `VisualMode` interface, so a WebGL mode could be added later without touching DSP. |
+| Testability | All DSP and beat logic is plain TypeScript with no DOM dependency, so it runs identically in the browser, the CLI and the tests. |
+
+A native app (e.g. Rust + cpal + wgpu, or Python + sounddevice) gives raw WASAPI loopback
+without a picker dialog, but it costs toolchain setup per OS, and Python's GIL makes a
+hard real-time callback harder to guarantee. The browser path keeps a ~10 ms
+capture → analysis budget with zero install friction.
+
+## Architecture
+
+```
+src/
+  config/          types.ts (all module contracts), defaults.ts (defaults, validation, URL overrides)
+  audio_capture/   ringBuffer.ts             lock-free SPSC float ring (SharedArrayBuffer + Atomics)
+                   captureProcessor.worklet.ts  AudioWorklet: downmix → ring (no alloc, never blocks)
+                   captureEngine.ts          AudioContext, sources (mic/system/file/synthetic), monitor
+                   synthetic.ts              deterministic sine/sweep/impulse/click/drum-loop generators
+                   wav.ts                    WAV decode/encode (CLI + tests)
+  dsp_analyzer/    fft.ts                    radix-2 FFT + amplitude-normalised magnitude spectrum
+                   window.ts                 Hann / Blackman / rect, coherent gain, ENBW
+                   bands.ts                  named bands, log-spaced bins, mel filterbank
+                   envelope.ts               attack/release followers, transient/sustain split, AGC
+                   onsetFeature.ts           log spectral flux (onset detection function)
+                   spectralAnalyzer.ts       sliding-window frame analysis (all outputs preallocated)
+  beat_tracker/    onsetDetector.ts          adaptive threshold + rising-edge peak picking
+                   tempoEstimator.ts         ODF autocorrelation, comb + tempo prior, hysteresis
+                   beatTracker.ts            phase-locked beat grid (PLL + flywheel)
+  pipeline/        analysisPipeline.ts       ring → analyzer → tracker → smoothing → snapshot
+  visualizer/      renderer.ts, modes/{spectrum,radial,pulse}.ts, hud.ts, controls.ts
+  main.ts          wiring + frame loop
+scripts/analyze.ts headless CLI (same pipeline, simulated real-time cadence)
+tests/             ring buffer, FFT/windows, bands/log/mel, envelopes, onsets/tempo/beats, pipeline, WAV
+```
+
+Dependency direction is strictly one-way:
+`config ← audio_capture, dsp_analyzer ← beat_tracker ← pipeline ← visualizer ← main`.
+The visualizer only *reads* `AnalysisSnapshot`; it can never stall capture or DSP.
+
+### Threading & latency design
+
+```
+ audio thread (real-time)            main thread (requestAnimationFrame, 60–144 Hz)
+ ┌──────────────────────────┐        ┌────────────────────────────────────────────────┐
+ │ AudioWorklet.process()   │        │ pipeline.consume(ring):                        │
+ │  128 frames → mono       │  SPSC  │   while ring has ≥ hop: analyze hop            │
+ │  ring.write()  ─────────────────▶ │     FFT(2048) + bands + log/mel                │
+ │  (no locks, no alloc,    │  ring  │     flux(1024) → onset → tempo → beat grid     │
+ │   never waits)           │        │     smoothing / transient-sustain / AGC        │
+ └──────────────────────────┘        │ render(snapshot) → Canvas                      │
+                                     │ HUD text @ 8 Hz                                │
+                                     └────────────────────────────────────────────────┘
+```
+
+- **Ring buffer.** The producer owns `WRITE`; the consumer owns `READ`. Counters are
+  free-running int32s, which wrap correctly. The producer never checks the reader. If the
+  consumer is lapped, it detects this seqlock-style (it re-reads `WRITE` after copying),
+  resynchronises, and counts an overrun, so it never returns torn data. Without cross-origin
+  isolation, the worklet posts 256-sample batches over its `MessagePort` into a local ring
+  instead (same consumer code, slightly higher latency).
+- **Bounded latency.** If more than 100 ms is queued (e.g. a long GC pause or a dropped
+  frame), the consumer skips ahead to the newest analysis window instead of rendering the past.
+- **Background drain.** When the page is hidden, `requestAnimationFrame` stops. A timer
+  (clamped to about 1 Hz by browsers) drains the ring instead. The ring holds more than 1 s,
+  so tempo tracking stays continuous with zero overruns (verified in a background tab:
+  9.85 s of 9.98 s analysed, 0 overruns, tempo locked).
+- **Short onset frame.** The display spectrum uses a configurable FFT size (512–8192). The
+  onset detection function always uses the newest **1024** samples, so transient detection
+  latency doesn't grow with display resolution. The tests assert that every click is
+  detected **within 2 hops (≤ 10.7 ms)** of the event, and never before it.
+- **Hop 256** (5.3 ms at 48 kHz) by default, which gives 187 analysis frames/s, i.e. ~3 per
+  rendered frame. Each hop costs about **0.06–0.1 ms** (FFT 2048 + FFT 1024 + mappings),
+  so it is roughly 1–2 % of the hop budget.
+
+**Latency budget (transient → pixels), typical 60 Hz desktop:**
+
+| Stage | Typical |
+|---|---|
+| Input device buffer + `AudioContext.baseLatency` | 3–10 ms (shown in HUD) |
+| Waiting in ring for next frame | 0–16.7 ms, ~8 ms average (shown as "Ring backlog") |
+| Onset detection quantisation | ≤ 1–2 hops = 5–11 ms |
+| Display (compositor/scan-out) | ~1 frame, outside the app's control |
+
+The HUD's "Est. latency" is `baseLatency + avg ring backlog + 1 hop` (input→analysis). At
+60 Hz this lands around 15–25 ms; at 120/144 Hz the ring wait halves. Spectrum *bars* have
+an additional half-window group delay (2048 / 2 / 48 kHz ≈ 21 ms). Lower it with
+`?fft=1024` if you value bar latency over bass resolution. Beat and transient visuals don't
+depend on this window.
+
+### DSP pipeline
+
+1. **Windowing + FFT.** Periodic Hann/Blackman/rect windows feed an in-place radix-2 FFT.
+   The magnitudes are amplitude-normalised (`2/Σw`), so a sine of amplitude A reads as A
+   regardless of window.
+2. **Bands** (sub 20–60, bass 60–250, low-mid 250–2k, high-mid 2–6k, treble 6–20k Hz).
+   Band energy is `sqrt(Σ|X|² / ENBW)`, which is energy-preserving: a sine fully inside a
+   band reads its true amplitude (±1 dB, tested). If a band is narrower than one bin (sub
+   at FFT 512), it falls back to the nearest bin.
+3. **Log bins** (96, 25 Hz–18 kHz) are max-pooled, and interpolated where they're narrower
+   than an FFT bin, so the bass end is never empty. **Mel bins** (64) use an HTK triangular
+   filterbank on power.
+4. **Onset detection function:** log-compressed, half-wave-rectified spectral flux
+   `mean_k max(0, log(1+100|X_k|) − previous)` over 30 Hz–16 kHz.
+5. **Onset picking:** the adaptive threshold is
+   `max(mean + k·std, mean·1.4) + offset` over the last 1 s. An onset fires on the first
+   rising frame above threshold, with a 100 ms refractory period. `k` is the "Onset k"
+   sensitivity control.
+6. **Tempo:** unbiased autocorrelation of the last 6 s of ODF, re-estimated every 250 ms.
+   The score is `(r(L) + ½·r(2L)) × log-Gaussian prior(120 BPM, 1 octave)`, which resolves
+   half/double tempo, followed by parabolic sub-frame refinement.
+   - **Confidence** is `r(L)/r(0)`.
+   - **Stability** is `1 − 25·CV` of the last 8 estimates.
+   - **Hysteresis:** drift under 4 % is smoothed; jumps must persist for 3 updates.
+7. **Beat grid (PLL):** once confidence ≥ 0.25, beats lie on `anchor + k·period`.
+   - An on-grid onset (within ±20 % of a period) pulls the phase by 35 % and fires the beat
+     immediately.
+   - Otherwise the flywheel fires at the predicted grid time, so beats continue through
+     breaks.
+   - Four consecutive off-grid onsets re-anchor the grid.
+8. **Smoothing for visuals:**
+   - Bars and bands use a fast attack (4 ms) and a user-set release (default 140 ms).
+   - Each band also gets a **transient** value (fast envelope − slow envelope) and a
+     **sustain** value (150/450 ms slow envelope). Visuals take their punch from transients
+     and their body from sustain.
+   - Peak caps fall linearly.
+   - Beat/onset flashes decay exponentially.
+   - Optional auto-gain lifts quiet material by up to ~32 dB in the display domain only;
+     onset detection never sees it.
+
+## Visual modes & controls
+
+| Key | Action |
+|---|---|
+| `1` `2` `3` / `V` | Spectrum + waveform · Radial energy ring · Beat pulse + BPM HUD / cycle |
+| `Space` | Pause / resume (suspends the AudioContext) |
+| `T` `I` `L` `O` | Source: synthetic loop · microphone · system/tab loopback · open file (drag & drop also works) |
+| `↑` `↓` | Input gain ±1.5 dB (−24…+24) |
+| `←` `→` | Smoothing (release) |
+| `[` `]` | Onset sensitivity (threshold k) |
+| `Z` / `W` | Cycle FFT size (512…8192) / window (Hann, Blackman, rect) |
+| `A` / `M` | Auto-gain / monitor (hear file & synthetic playback) |
+| `H` / `F` | Hide UI / fullscreen |
+
+The same controls are available in the top-right panel. URL overrides:
+`?fft=4096&hop=512&window=blackman&sr=44100&source=synthetic`.
+
+- **Spectrum mode:** log-frequency bars with peak caps, a beat glow and a live oscilloscope
+  (the newest 2048 samples, peeked from the ring without consuming them).
+- **Radial mode:** mirrored mel spokes. The core breathes with sub/bass sustain and kicks
+  on bass transients; the ring rotates once per 16 beats. A beat-phase marker runs around
+  the core, and an outer arc shows the 5 bands.
+- **Pulse mode:**
+  - A beat orb shows the BPM, with a confidence arc and a beat-phase dot.
+  - Per-band columns split sustain from transient.
+  - A scrolling **onset-function graph** shows the adaptive threshold, onset ticks and beat
+    markers. It's the analyzer's internals, live, and useful for tuning `k`.
+
+**HUD telemetry:** BPM, confidence, stability, beat count, source and transport, sample
+rate, FFT, hop, window, FPS (average and worst frame per second), DSP ms per frame and per
+hop, ring backlog, context base/output latency, estimated latency, overruns and skipped
+audio, and per-band meters.
+
+## OS audio setup notes
+
+- **Windows (system audio):** press `L`, choose **Entire screen**, and tick **"Also share
+  system audio"**. Chrome/Edge capture the WASAPI loopback mix. Choosing a *tab* shares only
+  that tab's audio (works on every OS).
+- **macOS:** Chrome can share **tab** audio. For whole-system loopback, install a virtual
+  device (BlackHole or Loopback), route output to it (a Multi-Output Device keeps it audible),
+  then use **Microphone** (`I`) and select that device in the browser's site settings.
+- **Linux (PulseAudio/PipeWire):** tab audio works via `L`. For system loopback, select the
+  `Monitor of <output>` source as the microphone (`pavucontrol` → Recording tab while BeatViz
+  is capturing).
+- **Microphone:** echo cancellation, noise suppression and AGC are explicitly disabled,
+  because they smear transients and add latency.
+- **Cross-origin isolation:** `npm run dev` and `npm run preview` send COOP/COEP headers.
+  If you host `dist/` elsewhere, send `Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp`. Otherwise the app still works, using the
+  MessagePort fallback (shown on the start screen and in the HUD).
+
+## Commands
+
+```
+npm run dev          # dev server with COOP/COEP (http://localhost:5173)
+npm run build        # type-check + production build to dist/
+npm run preview      # serve dist/ with COOP/COEP (http://localhost:4173)
+npm test             # run all tests once
+npm run test:watch   # watch mode
+npm run typecheck    # tsc --noEmit
+npm run analyze -- --synthetic --bpm 128 --seconds 20      # synthetic groove
+npm run analyze -- --synthetic --signal click --bpm 90      # click track
+npm run analyze -- path/to/song.wav                         # any PCM/float WAV
+npm run analyze -- --synthetic --write groove.wav           # also export the test signal
+```
+
+The CLI drives the exact app path: 128-sample quanta are written into the SPSC ring and
+drained every ~16.7 ms through `AnalysisPipeline.consume`.
+
+## Tests
+
+All tests use deterministic synthetic signals: sines, exponential sweeps, impulse trains,
+click tracks, seeded noise, and a seeded drum groove.
+
+- **Ring buffer:** FIFO order, all-or-nothing reads, wrap-around, int32 counter
+  wrap-around, overrun detection and resync, oversize writes, non-consuming peek, and 20k
+  randomly interleaved producer/consumer steps with sequence-integrity checks.
+- **FFT / windows:**
+  - FFT matches a naive DFT and satisfies Parseval.
+  - Hann and Blackman windows have textbook coherent gain and ENBW, and are periodic.
+  - All windows read a bin-centred sine's amplitude exactly.
+- **Bands:**
+  - Each test sine lands in the correct band with its true amplitude (±1 dB).
+  - A sweep moves monotonically through bands and log bins, and the peak bin brackets the
+    instantaneous sweep frequency.
+  - Mel peaks fall on filter centres, and log bins interpolate where sparse.
+- **Envelopes:** time constants are dt-independent; attack/release asymmetry,
+  transient-vs-sustain split, peak fall, pulse decay and AGC bounds all behave as specified.
+- **Onsets:**
+  - Every impulse and click is detected within 2 hops, causally.
+  - There are no onsets on silence or a steady tone, and few on white noise.
+  - The refractory period and sensitivity controls work.
+- **Tempo:**
+  - Click tracks at 90/120/128/150 BPM are estimated within ±1 BPM with high confidence
+    and stability, and the full groove is estimated within ±1 BPM.
+  - Noise doesn't lock.
+  - A 100→140 BPM change is followed.
+- **Beats:**
+  - The grid locks within ±25 ms of the clicks, with no double triggers.
+  - The flywheel keeps beats going through a 2 s gap.
+  - Beat phase stays in [0,1).
+- **Pipeline:**
+  - End to end through the ring with real-time cadence.
+  - Deterministic output.
+  - Backlog skip bounds latency.
+  - Live parameter changes take effect.
+  - DSP cost is under half the hop period.
+- **Config validation, URL overrides, WAV round-trip.**
+
+## Known limitations
+
+- The tempo range is 70–180 BPM with a 120 BPM prior. Music outside that range is reported
+  at the octave inside it (e.g. 174 drum & bass → 87). Adjust `beat.minBpm/maxBpm/preferredBpm`
+  in `src/config/defaults.ts` if needed.
+- The beat grid assumes a steady tempo. Rubato or heavily syncopated material falls back
+  to onset-driven beats (unlocked) until periodicity is re-established.
+- For monitored file/synthetic playback, visuals lead the audible sound by the device
+  `outputLatency` (shown in the HUD). Live inputs are unaffected.
+- Changing the FFT size or the source rebuilds the analyzer, which resets the tempo history
+  (about 2 s to re-lock).

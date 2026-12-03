@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BeatViz — real-time audio visualizer &amp; beat analyzer</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <canvas id="stage"></canvas>
+    <div id="hud" class="panel hud"></div>
+    <div id="controls" class="panel controls"></div>
+    <div id="help" class="help"></div>
+    <div id="start" class="start">
+      <div class="start-card">
+        <h1>BeatViz</h1>
+        <p>Real-time spectrum, onset &amp; tempo analysis. Pick an audio source to begin.</p>
+        <div class="start-buttons">
+          <button data-source="synthetic">Synthetic test loop</button>
+          <button data-source="mic">Microphone</button>
+          <button data-source="system">System audio (share screen/tab)</button>
+          <button data-source="file">Audio file…</button>
+        </div>
+        <p class="start-note" id="isolation-note"></p>
+      </div>
+    </div>
+    <input type="file" id="file-input" accept="audio/*" hidden />
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
