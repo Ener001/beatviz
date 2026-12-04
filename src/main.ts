@@ -6,10 +6,11 @@
  */
 import { AudioCaptureEngine } from './audio_capture/captureEngine';
 import { parseYouTubeUrl } from './audio_capture/youtube';
+import { MlVocalDetector } from './dsp_analyzer/mlVocalDetector';
 import { applyQueryOverrides, createDefaultConfig, validateConfig } from './config/defaults';
-import type { FftSize, LatencyInfo, SourceKind, VisualModeId, WindowType } from './config/types';
+import type { FftSize, LatencyInfo, RingStyle, SourceKind, VisualModeId, WindowType } from './config/types';
 import { AnalysisPipeline } from './pipeline/analysisPipeline';
-import { Controls, type ControlActions, type ControlState } from './visualizer/controls';
+import { Controls, RING_STYLES, type ControlActions, type ControlState } from './visualizer/controls';
 import { FrameTimer, Hud } from './visualizer/hud';
 import { ParticlesMode } from './visualizer/modes/particles';
 import { PulseMode } from './visualizer/modes/pulse';
@@ -24,18 +25,23 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 
 const config = validateConfig(applyQueryOverrides(createDefaultConfig(), location.search));
 const engine = new AudioCaptureEngine(config.ring, config.sampleRate);
+const ringBreaker = new RingBreakerMode();
 const visualizer = new Visualizer($('stage'), [
   new SpectrumMode(),
   new RadialMode(),
   new PulseMode(),
   new SpectrogramMode(),
   new ParticlesMode(),
-  new RingBreakerMode(),
+  ringBreaker,
 ]);
 const youtube = new YouTubePanel($('yt'));
 const savedTheme = localStorage.getItem('beatviz.theme');
 if (savedTheme) visualizer.setTheme(savedTheme);
+const savedRingStyle = localStorage.getItem('beatviz.ringStyle');
+if (RING_STYLES.some((r) => r.id === savedRingStyle)) ringBreaker.style = savedRingStyle as RingStyle;
+const mlVocal = new MlVocalDetector(engine.sampleRate);
 let pipeline = new AnalysisPipeline(config, engine.sampleRate);
+pipeline.vocalSource = mlVocal;
 const timer = new FrameTimer();
 
 const ui = {
@@ -55,6 +61,8 @@ const AUTO_SWITCH_SECONDS = 20;
 function rebuildPipeline(): void {
   pipeline = new AnalysisPipeline(config, engine.sampleRate);
   pipeline.setGain(10 ** (ui.gainDb / 20));
+  mlVocal.reset(engine.sampleRate);
+  pipeline.vocalSource = mlVocal;
   // Drop audio queued for the old pipeline so the new one starts in real time.
   engine.ring?.skip(engine.ring.available());
 }
@@ -166,6 +174,16 @@ const actions: ControlActions = {
     localStorage.setItem('beatviz.theme', t.id);
     notify(`Theme: ${t.name}`);
   },
+  setRingStyle: (style) => {
+    ringBreaker.style = style;
+    localStorage.setItem('beatviz.ringStyle', style);
+    const name = RING_STYLES.find((r) => r.id === style)?.name ?? style;
+    const hint =
+      style === 'vocal' && engine.ctx && !engine.monitoredSource
+        ? ' (the muffled sound is audible on File / Synth, or via System audio sharing another tab, e.g. YouTube in its own tab)'
+        : '';
+    notify(`Ring Breaker: ${name}${hint}`);
+  },
   toggleAutoCycle: () => {
     ui.autoCycle = !ui.autoCycle;
     ui.autoBeat = pipeline.snapshot.beat.beatCount;
@@ -228,6 +246,7 @@ const actions: ControlActions = {
 const getState = (): ControlState => ({
   mode: visualizer.mode.id,
   theme: visualizer.theme.id,
+  ringStyle: ringBreaker.style,
   autoCycle: ui.autoCycle,
   gainDb: ui.gainDb,
   releaseMs: config.smoothing.releaseMs,
@@ -286,7 +305,14 @@ function frame(now: number): void {
     }
   }
 
+  // The neural vocal detector (~16 MB) is only fetched once a mode needs it.
+  if (visualizer.mode === ringBreaker && ringBreaker.style === 'vocal' && mlVocal.state === 'off') {
+    void mlVocal.load();
+  }
+
   visualizer.render(pipeline.snapshot, dtMs / 1000, now / 1000);
+  // Muffled section of Ring Breaker's Drop style (audible on monitored sources only).
+  engine.setMuffle(visualizer.mode === ringBreaker && !ui.paused ? ringBreaker.muffleAmount : 0);
 
   if (ui.visible) {
     const ctxLat = engine.contextLatencyMs();
@@ -318,6 +344,8 @@ function frame(now: number): void {
         modeLabel: visualizer.mode.label,
         themeName: visualizer.theme.name,
         autoCycle: ui.autoCycle,
+        muffle: engine.muffle,
+        vocalModel: mlVocal.state,
       },
       now,
     );

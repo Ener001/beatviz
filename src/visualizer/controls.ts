@@ -3,12 +3,13 @@
  * `ControlActions` it is given; it holds no audio or DSP state of its own.
  */
 import { FFT_SIZES, WINDOW_TYPES } from '../config/defaults';
-import type { FftSize, SourceKind, VisualModeId, WindowType } from '../config/types';
+import type { FftSize, RingStyle, SourceKind, VisualModeId, WindowType } from '../config/types';
 import { THEMES } from './theme';
 
 export interface ControlState {
   mode: VisualModeId;
   theme: string;
+  ringStyle: RingStyle;
   gainDb: number;
   releaseMs: number;
   sensitivity: number;
@@ -27,6 +28,7 @@ export interface ControlActions {
   cycleMode(): void;
   setTheme(id: string): void;
   cycleTheme(): void;
+  setRingStyle(style: RingStyle): void;
   setGainDb(db: number): void;
   setRelease(ms: number): void;
   setSensitivity(k: number): void;
@@ -57,11 +59,17 @@ export const MODES: readonly { id: VisualModeId; short: string }[] = [
   { id: 'rings', short: 'Ring Breaker' },
 ];
 
+export const RING_STYLES: readonly { id: RingStyle; name: string }[] = [
+  { id: 'beat', name: 'Beat (ring per beat)' },
+  { id: 'vocal', name: 'Drop (muffled until vocals)' },
+];
+
 export const SHORTCUTS: [string, string][] = [
   ['1–6', 'Spectrum · Radial · Pulse · Spectrogram · Particles · Ring Breaker'],
   ['V', 'Next mode'],
   ['X', 'Auto mode (switch every 32 beats)'],
   ['C', 'Next colour theme'],
+  ['B', 'Ring Breaker style: beat / drop (muffled until vocals)'],
   ['Y', 'Paste a YouTube link'],
   ['Space', 'Pause / resume'],
   ['T · I · L · O', 'Synthetic · mic · system loopback · open file'],
@@ -102,6 +110,9 @@ export class Controls {
         <label>Theme<select data-k="theme">${THEMES.map((t) => `<option value="${t.id}">${t.name}</option>`).join('')}</select></label>
         <button data-k="pause" title="Space">Pause</button>
       </div>
+      <div class="ctl-row">
+        <label>Rings<select data-k="ringStyle" title="B">${RING_STYLES.map((r) => `<option value="${r.id}">${r.name}</option>`).join('')}</select></label>
+      </div>
       <label class="slider">Gain <output data-o="gain"></output><input type="range" data-k="gain" min="${LIMITS.gainDb[0]}" max="${LIMITS.gainDb[1]}" step="0.5"></label>
       <label class="slider">Smoothing <output data-o="release"></output><input type="range" data-k="release" min="${LIMITS.releaseMs[0]}" max="${LIMITS.releaseMs[1]}" step="10"></label>
       <label class="slider">Onset k <output data-o="sens"></output><input type="range" data-k="sens" min="${LIMITS.sensitivity[0]}" max="${LIMITS.sensitivity[1]}" step="0.05"></label>
@@ -122,6 +133,7 @@ export class Controls {
       this.el[k].addEventListener(ev, () => fn((this.el[k] as HTMLInputElement).value));
     on('mode', 'change', (v) => actions.setMode(v as VisualModeId));
     on('theme', 'change', (v) => actions.setTheme(v));
+    on('ringStyle', 'change', (v) => actions.setRingStyle(v as RingStyle));
     on('gain', 'input', (v) => actions.setGainDb(Number(v)));
     on('release', 'input', (v) => actions.setRelease(Number(v)));
     on('sens', 'input', (v) => actions.setSensitivity(Number(v)));
@@ -166,6 +178,7 @@ export class Controls {
     };
     setVal('mode', s.mode);
     setVal('theme', s.theme);
+    setVal('ringStyle', s.ringStyle);
     setVal('gain', String(s.gainDb));
     setVal('release', String(s.releaseMs));
     setVal('sens', String(s.sensitivity));
@@ -204,6 +217,7 @@ export class Controls {
         case 'v': a.cycleMode(); break;
         case 'x': a.toggleAutoCycle(); break;
         case 'c': a.cycleTheme(); break;
+        case 'b': a.setRingStyle(nextOf(RING_STYLES, RING_STYLES.find((r) => r.id === s.ringStyle)!).id); break;
         case 'y': this.focusYouTube(); break;
         case ' ': a.togglePause(); break;
         case 't': a.setSource('synthetic'); break;

@@ -27,6 +27,13 @@ export class FrameTimer {
   }
 }
 
+const VOCAL_MODEL_NOTE: Record<HudInfo['vocalModel'], string> = {
+  off: '',
+  loading: ' · loading ML model…',
+  ready: ' · ML',
+  failed: ' · ML failed, heuristic',
+};
+
 export interface HudInfo {
   snap: AnalysisSnapshot;
   source: string;
@@ -47,6 +54,10 @@ export interface HudInfo {
   modeLabel: string;
   themeName: string;
   autoCycle: boolean;
+  /** How muffled the playback is, 0..1. */
+  muffle: number;
+  /** State of the neural vocal detector ('ready' = it decides, otherwise the heuristic does). */
+  vocalModel: 'off' | 'loading' | 'ready' | 'failed';
 }
 
 export class Hud {
@@ -64,6 +75,7 @@ export class Hud {
       <div class="bpm"><span data-f="bpm">--.-</span><small>BPM</small></div>
       ${row('lock', 'Tempo')}
       ${row('key', 'Key')}
+      ${row('vocal', 'Vocal')}
       ${row('source', 'Source')}
       ${row('analysis', 'Analysis')}
       <div class="sep"></div>
@@ -101,6 +113,10 @@ export class Hud {
     set('lock', `conf ${(b.confidence * 100).toFixed(0)}% · stab ${(b.stability * 100).toFixed(0)}% · beats ${b.beatCount}`);
     const k = snap.key;
     set('key', k ? `${k.name} · ${k.camelot} · ${(k.confidence * 100).toFixed(0)}%` : 'listening…');
+    set(
+      'vocal',
+      `${snap.vocalActive ? '● singing' : '○ none'} · ${(snap.vocal * 100).toFixed(0)}% · muffle ${(info.muffle * 100).toFixed(0)}%${VOCAL_MODEL_NOTE[info.vocalModel]}`,
+    );
     set('source', `${info.source} · ${info.transport}`);
     set(
       'analysis',

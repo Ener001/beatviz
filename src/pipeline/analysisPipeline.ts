@@ -23,6 +23,7 @@ import {
 } from '../dsp_analyzer/envelope';
 import { ChromaAnalyzer } from '../dsp_analyzer/chroma';
 import { SpectralAnalyzer } from '../dsp_analyzer/spectralAnalyzer';
+import { VocalDetector } from '../dsp_analyzer/vocalDetector';
 
 export const ODF_HISTORY_SECONDS = 4;
 export const WAVEFORM_SAMPLES = 2048;
@@ -74,6 +75,10 @@ export interface AnalysisSnapshot {
   chroma: Float32Array;
   /** Musical key from the long-term chroma profile (null until enough tonal content). */
   key: KeyEstimate | null;
+  /** Vocal likelihood 0..1 (heuristic, see VocalDetector). */
+  vocal: number;
+  /** Debounced: a voice is present. */
+  vocalActive: boolean;
   /** Display offset currently applied by auto-gain (normalised units). */
   autoGainOffset: number;
   /** Circular ODF history for the onset graph. `odfHead` is the next write index. */
@@ -86,14 +91,26 @@ export interface AnalysisSnapshot {
   stats: PipelineStats;
 }
 
+/** An external vocal detector (e.g. the neural one) that overrides the heuristic once ready. */
+export interface VocalSource {
+  /** Receives every hop of raw input samples. */
+  push(hop: Float32Array): void;
+  readonly ready: boolean;
+  readonly score: number;
+  readonly active: boolean;
+}
+
 export class AnalysisPipeline {
   readonly config: AppConfig;
   readonly sampleRate: number;
   readonly analyzer: SpectralAnalyzer;
   readonly beats: BeatTracker;
   readonly chroma: ChromaAnalyzer;
+  readonly vocal: VocalDetector;
   readonly snapshot: AnalysisSnapshot;
   readonly hopSeconds: number;
+  /** When set and ready, decides `vocal` / `vocalActive` instead of the heuristic. */
+  vocalSource: VocalSource | null = null;
 
   private readonly hopBuf: Float32Array;
   private readonly spectrumEnv: EnvelopeBank;
@@ -121,6 +138,7 @@ export class AnalysisPipeline {
     this.beats = new BeatTracker(this.config.beat, frameRate);
     this.hopBuf = new Float32Array(a.hopSize);
     this.chroma = new ChromaAnalyzer(sampleRate);
+    this.vocal = new VocalDetector(this.analyzer.binHz, this.analyzer.binCount, this.hopSeconds);
 
     this.spectrumEnv = new EnvelopeBank(a.logBinCount, sm.attackMs, sm.releaseMs);
     this.melEnv = new EnvelopeBank(a.melBinCount, sm.attackMs, sm.releaseMs);
@@ -153,6 +171,8 @@ export class AnalysisPipeline {
       beat: this.beats.state,
       chroma: this.chroma.chroma,
       key: null,
+      vocal: 0,
+      vocalActive: false,
       autoGainOffset: 0,
       odfHistory: new Float32Array(historyLen),
       thresholdHistory: new Float32Array(historyLen),
@@ -203,6 +223,16 @@ export class AnalysisPipeline {
     const snap = this.snapshot;
     const beat = this.beats.process(an.flux, an.timeSec);
     this.chroma.push(hop, this.config.analyzer.gain);
+    this.vocal.process(an.magnitudes);
+    const ext = this.vocalSource;
+    ext?.push(hop);
+    if (ext?.ready) {
+      snap.vocal = ext.score;
+      snap.vocalActive = ext.active;
+    } else {
+      snap.vocal = this.vocal.score;
+      snap.vocalActive = this.vocal.active;
+    }
     this.sinceKeyUpdate += dt;
     if (this.sinceKeyUpdate >= KEY_UPDATE_SECONDS) {
       this.sinceKeyUpdate = 0;

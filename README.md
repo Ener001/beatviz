@@ -74,6 +74,8 @@ src/
                    onsetFeature.ts           log spectral flux (onset detection function)
                    spectralAnalyzer.ts       sliding-window frame analysis (all outputs preallocated)
                    chroma.ts                 chromagram (8192-pt frame) + Krumhansl key / Camelot
+                   vocalDetector.ts          heuristic vocal presence (harmonicity × pitch motion)
+                   mlVocalDetector.ts        neural vocal presence (YAMNet + voice/instrumental head)
   beat_tracker/    onsetDetector.ts          adaptive threshold + rising-edge peak picking
                    tempoEstimator.ts         ODF autocorrelation, comb + tempo prior, hysteresis
                    beatTracker.ts            phase-locked beat grid (PLL + flywheel)
@@ -174,7 +176,24 @@ depend on this window.
    gives a chromagram: bins 140 Hz–5 kHz are mapped to their nearest semitone with a cos²
    weight. An 8 s EMA of it is correlated with the 24 rotations of the Krumhansl–Kessler
    major/minor profiles. Shown as e.g. *A minor · 8A* (Camelot code, handy for DJ mixing).
-9. **Smoothing for visuals:**
+9. **Vocal presence** (heuristic, no ML): per hop, the best fundamental in 110–900 Hz is
+   found by mean harmonic peak height (preferring the candidate that continues the current
+   pitch track, so a voice is followed through a mix). A voice never holds its pitch still
+   (vibrato, scoops, intonation), while instruments sit on fixed notes and drums are not
+   harmonic, so the score is harmonicity × smoothed pitch motion (cents/s), with
+   hysteresis (on after 0.15 s, off ~1.3 s after the voice stops). A lead synth with heavy
+   vibrato or pitch bends also reads as a voice. This heuristic misses rap and dense pop
+   mixes, so Ring Breaker's Drop style uses the neural detector below once it has loaded.
+10. **Vocal presence, neural** (`mlVocalDetector.ts`): the input is downsampled to 16 kHz;
+   every 0.48 s the latest 0.975 s goes through [YAMNet](https://tfhub.dev/google/yamnet/1)
+   (TensorFlow.js, WebGL) and its 1024-d embedding through Essentia's
+   `voice_instrumental-audioset-yamnet-1` head (a 1024→100→2 MLP, evaluated in plain JS).
+   The voice probability is smoothed (EMA α 0.35 per frame) with hysteresis (on above 0.72,
+   off below 0.5). On real songs instrumental beats stay below ~0.65 while sung and
+   rapped parts sit at 0.8–1; vocals are detected about 1–2 s after they start.
+   TensorFlow.js and the models (~16 MB, `public/models/`) are fetched only when Drop
+   style is used; until then, or if loading fails, the heuristic decides.
+11. **Smoothing for visuals:**
    - Bars and bands use a fast attack (4 ms) and a user-set release (default 140 ms).
    - Each band also gets a **transient** value (fast envelope − slow envelope) and a
      **sustain** value (150/450 ms slow envelope). Visuals take their punch from transients
@@ -191,6 +210,7 @@ depend on this window.
 | `1`–`6` / `V` | Spectrum · Radial ring · Pulse/BPM · Spectrogram · Particles · Ring Breaker / next mode |
 | `X` | Auto mode: switch visual every 32 beats (every 20 s when no tempo lock) |
 | `C` | Next colour theme (Neon, Sunset, Aurora, Fire, Ice — remembered between visits) |
+| `B` | Ring Breaker style: **Beat** (into a gap on every beat) / **Drop** (muffled until vocals) (remembered) |
 | `Y` | Focus the YouTube link field |
 | `Space` | Pause / resume (suspends the AudioContext) |
 | `T` `I` `L` `O` | Source: synthetic loop · microphone · system/tab loopback · open file (drag & drop also works) |
@@ -215,13 +235,36 @@ The same controls are available in the top-right panel. URL overrides:
 - **Particle galaxy:** every beat fires a radial burst scaled by the kick; each band emits
   particles in proportion to its transients (highs fly faster, die sooner); mids set the
   swirl speed; long additive trails.
-- **Ring Breaker:** a ball bounces under gravity inside the innermost of 100 thin concentric
-  rings. Each ring has one gap; the gaps rotate in tempo (one turn per 4 beats once the beat
-  is locked, neighbouring rings in opposite directions). When the ball slips out through the
-  gap, the ring shatters, the centre counter ticks down and all rings ease inward; when all
-  are broken the next level starts. The physics (`ringEscapeSim.ts`) is deterministic
-  (elastic bounces, no randomness, the music never pushes the ball) and unit-tested;
-  beats only pulse the rings and flash the screen, and ring colours follow the spectrum.
+- **Ring Breaker:** the "can the ball escape 3,000 rings?" format. A ball flies in straight
+  lines (no gravity) inside 3,000 thin concentric rings around a dark core with a countdown.
+  The gaps of hundreds of neighbouring rings line up into wide, rotating wedges with jagged,
+  stepped edges (alternate wedges turn in opposite directions, one turn per 8 beats); the
+  odd ring has only a narrow exit, drawn red. When the ball gets into a gap it **drills**:
+  it flies on through the wedge, every ring it passes breaks (**STREAK ×N**, often tens to
+  hundreds, sparks spray back), the rings stream in towards it so it seems to hover just
+  outside the core, and it slides along the hole until it meets solid ring — it never turns
+  in mid-air. A long drill ends with a lightning bounce. Every bounce changes the ball's
+  colour and sends out a shockwave; the first ring of a pass shatters all the way round;
+  fast breaking lights a bloom round the core. When the last ring breaks: **ESCAPED!**, a
+  burst of colour, and the next level. Two styles (`B`, or the *Rings* selector):
+  - **Beat:** every bounce plans the next shot (one straight chord, or a few equal chords
+    with bounces on solid ring between) so the ball enters a gap exactly on the next beat.
+    At very fast tempos a beat is occasionally skipped when the gap is right next to the
+    ball. A free-running 120 BPM clock is used until the beat tracker locks.
+  - **Drop (muffled until vocals):** while nobody sings, the music is muffled (a low-pass
+    closing to ~380 Hz plus a little room, like hearing it through a wall), echo copies
+    trail the ball and it bounces on every beat off solid ring only — nothing breaks, the
+    counter waits. When the voice comes in the music opens up at once, the very next
+    bounce sends the ball into a gap, and it keeps drilling on every beat while the voice
+    lasts. The muffling is audible when the app plays the audio itself: **File**, **Synth**,
+    or **System audio** sharing *another browser tab* (e.g. a YouTube tab) — that tab is
+    muted and played through the app instead. The embedded YouTube player, screen/system
+    loopback and the mic are heard directly, so there only the visuals switch.
+
+  The physics (`ringEscapeSim.ts`) is deterministic (no randomness) and unit-tested; beats
+  also pulse the rings and flash the screen, and ring colours follow the theme. The HUD's
+  *Vocal* row shows detection, the muffle level and whether the neural detector is in
+  use (`ML`).
 - **Shared stage effects:** background lifted by bass body and beat flashes, a subtle
   whole-scene zoom on beats, afterglow trails (radial, particles) and a vignette.
 - **Radial mode** additionally shows a 12-note chroma ring with the detected key's Camelot
@@ -317,9 +360,26 @@ click tracks, seeded noise, and a seeded drum groove.
   A minor.
 - **YouTube links:** 12 URL forms parsed, invalid/foreign links rejected, `t=` offsets,
   embed URL shape.
+- **Ring Breaker physics:** gaps block/let through, determinism,
+  the ball flies straight through aligned gaps and bounces on the first solid ring
+  (never turning in mid-air), a pass starts on the beat (within 10 ms) at 80/120/128/174
+  BPM, banded gaps break in streaks of varying length, the *avoid* aim bounces on every
+  beat without breaking, switching to *gap* breaks on the beat after the next bounce, the
+  on-screen ball never jumps across breaks, and the wide-wedge layout (jagged edges, a few
+  narrow exits) gives drills of tens to hundreds of rings that slide round the hole.
+- **Vocal detection:** a voice-like tone (alone, over drums, quiet) is detected; drums and
+  steady chords are not; it switches off after the voice stops. Neural detector: the
+  smoother stays off on instrumental-level probabilities and switches on within ~2 frames
+  of voice, the 16 kHz downsampler keeps count and level, the shipped head weights load,
+  and the pipeline hands over to the neural detector once it is ready.
 - **Config validation, URL overrides, WAV round-trip.**
 
 ## Known limitations
+
+- Neural vocal detection downloads ~16 MB the first time Drop style is used and reacts
+  1–2 s after a voice comes in. Its voice/instrumental head is licensed **CC BY-NC-SA 4.0**
+  (Essentia / MTG-UPF, non-commercial); YAMNet is Apache-2.0. See
+  `public/models/README.md`.
 
 - YouTube capture needs Chrome or Edge (tab-audio sharing); you confirm the share prompt
   each time capture starts. The embedded player plays signed-out, so age-restricted or

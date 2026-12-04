@@ -4,3 +4,6 @@ dist/
 
 # local tooling
 .claude/
+
+# temporary evaluation audio
+public/__eval/
