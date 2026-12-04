@@ -215,11 +215,13 @@ The same controls are available in the top-right panel. URL overrides:
 - **Particle galaxy:** every beat fires a radial burst scaled by the kick; each band emits
   particles in proportion to its transients (highs fly faster, die sooner); mids set the
   swirl speed; long additive trails.
-- **Ring Breaker:** hundreds of thin concentric rings; balls bounce inside them under light
-  gravity and carve chunks out of every ring they hit until they escape (then the next level
-  starts). Beats kick the balls, shake and flash the screen; every 8 beats a new ball joins
-  (up to 6); ring brightness follows the spectrum. A centre counter tallies hits, with a
-  per-beat combo.
+- **Ring Breaker:** a ball bounces under gravity inside the innermost of 100 thin concentric
+  rings. Each ring has one gap; the gaps rotate in tempo (one turn per 4 beats once the beat
+  is locked, neighbouring rings in opposite directions). When the ball slips out through the
+  gap, the ring shatters, the centre counter ticks down and all rings ease inward; when all
+  are broken the next level starts. The physics (`ringEscapeSim.ts`) is deterministic
+  (elastic bounces, no randomness, the music never pushes the ball) and unit-tested;
+  beats only pulse the rings and flash the screen, and ring colours follow the spectrum.
 - **Shared stage effects:** background lifted by bass body and beat flashes, a subtle
   whole-scene zoom on beats, afterglow trails (radial, particles) and a vignette.
 - **Radial mode** additionally shows a 12-note chroma ring with the detected key's Camelot
