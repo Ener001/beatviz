@@ -1,72 +1,85 @@
-/** Mode 1: log-frequency spectrum bars with peak caps, plus a live oscilloscope waveform. */
-import { frequencyHue, type FrameContext, type VisualMode } from '../renderer';
+/** Mode 1: log-frequency spectrum bars with peak caps and reflection, plus a glowing oscilloscope. */
+import { palette, rgbCss } from '../theme';
+import type { FrameContext, VisualMode } from '../renderer';
 
 export class SpectrumMode implements VisualMode {
   readonly id = 'spectrum' as const;
   readonly label = 'Spectrum + Waveform';
-  private colors: string[] = [];
-  private capColors: string[] = [];
 
   draw(f: FrameContext): void {
-    const { ctx, width, height, snap } = f;
+    const { ctx, width, height, snap, theme } = f;
     const bars = snap.spectrum;
     const n = bars.length;
-    if (this.colors.length !== n) this.buildColors(n);
+    const colors = palette(theme, n);
+    const caps = palette(theme, n, 1, 28);
+    const reflections = palette(theme, n, 0.16);
 
-    const top = height * 0.08;
-    const floor = height * 0.72;
+    const top = height * 0.1;
+    const floor = height * 0.7;
     const span = floor - top;
-    const gap = n > 64 ? 1 : 2;
     const bw = width / n;
+    const gap = Math.max(1, bw * 0.18);
+    const w = bw - gap;
+    const radius = Math.min(w / 2, 4);
     const pulse = snap.beatPulse;
 
-    // Beat glow behind the bars.
+    // Beat glow rising from the floor.
     if (pulse > 0.01) {
       const g = ctx.createLinearGradient(0, floor, 0, top);
-      g.addColorStop(0, `rgba(120, 90, 255, ${0.22 * pulse})`);
-      g.addColorStop(1, 'rgba(120, 90, 255, 0)');
+      g.addColorStop(0, rgbCss(theme.glow, 0.25 * pulse));
+      g.addColorStop(1, rgbCss(theme.glow, 0));
       ctx.fillStyle = g;
       ctx.fillRect(0, top, width, span);
     }
 
     for (let i = 0; i < n; i++) {
       const v = bars[i];
-      const h = Math.max(1, v * span);
-      ctx.fillStyle = this.colors[i];
-      ctx.fillRect(i * bw + gap * 0.5, floor - h, bw - gap, h);
-      // Mirrored reflection.
-      ctx.globalAlpha = 0.18;
-      ctx.fillRect(i * bw + gap * 0.5, floor + 2, bw - gap, h * 0.25);
-      ctx.globalAlpha = 1;
+      const h = Math.max(2, v * span);
+      const x = i * bw + gap / 2;
+      ctx.fillStyle = colors[i];
+      ctx.beginPath();
+      ctx.roundRect(x, floor - h, w, h, [radius, radius, 0, 0]);
+      ctx.fill();
+      ctx.fillStyle = reflections[i];
+      ctx.fillRect(x, floor + 3, w, h * 0.28);
       const cap = snap.spectrumPeaks[i];
-      ctx.fillStyle = this.capColors[i];
-      ctx.fillRect(i * bw + gap * 0.5, floor - cap * span - 2, bw - gap, 2);
+      ctx.fillStyle = caps[i];
+      ctx.fillRect(x, floor - cap * span - 3, w, 2);
     }
 
-    // Oscilloscope.
-    const wf = snap.waveform;
-    const midY = height * 0.88;
-    const amp = height * 0.09;
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = `rgba(160, 230, 255, ${0.55 + 0.45 * pulse})`;
-    ctx.beginPath();
-    const step = wf.length / width;
-    for (let x = 0; x < width; x++) {
-      const s = wf[Math.floor(x * step)];
-      const y = midY - Math.max(-1, Math.min(1, s)) * amp;
-      if (x === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-  }
-
-  private buildColors(n: number): void {
-    this.colors = [];
-    this.capColors = [];
+    // Additive glow pass over the strongest bars.
+    ctx.globalCompositeOperation = 'lighter';
     for (let i = 0; i < n; i++) {
-      const hue = frequencyHue(i / (n - 1));
-      this.colors.push(`hsl(${hue.toFixed(0)}, 85%, 58%)`);
-      this.capColors.push(`hsl(${hue.toFixed(0)}, 100%, 85%)`);
+      const v = bars[i];
+      if (v < 0.55) continue;
+      ctx.globalAlpha = (v - 0.55) * 0.9;
+      ctx.fillStyle = caps[i];
+      ctx.fillRect(i * bw - gap, floor - v * span, bw + gap * 2, v * span * 0.25);
     }
+    ctx.globalAlpha = 1;
+
+    // Oscilloscope: wide soft stroke + thin bright stroke.
+    const wf = snap.waveform;
+    const midY = height * 0.87;
+    const amp = height * 0.08;
+    const step = wf.length / width;
+    const trace = () => {
+      ctx.beginPath();
+      for (let x = 0; x < width; x += 2) {
+        const s = wf[Math.floor(x * step)];
+        const y = midY - Math.max(-1, Math.min(1, s)) * amp;
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+    };
+    trace();
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = rgbCss(theme.glow, 0.18 + 0.25 * pulse);
+    ctx.lineWidth = 6;
+    ctx.stroke();
+    ctx.strokeStyle = caps[Math.floor(n * 0.15)];
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.globalCompositeOperation = 'source-over';
   }
 }

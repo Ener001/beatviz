@@ -5,21 +5,34 @@
  *   main thread   : requestAnimationFrame -> pipeline.consume(ring) -> render
  */
 import { AudioCaptureEngine } from './audio_capture/captureEngine';
+import { parseYouTubeUrl } from './audio_capture/youtube';
 import { applyQueryOverrides, createDefaultConfig, validateConfig } from './config/defaults';
 import type { FftSize, LatencyInfo, SourceKind, VisualModeId, WindowType } from './config/types';
 import { AnalysisPipeline } from './pipeline/analysisPipeline';
 import { Controls, type ControlActions, type ControlState } from './visualizer/controls';
 import { FrameTimer, Hud } from './visualizer/hud';
+import { ParticlesMode } from './visualizer/modes/particles';
 import { PulseMode } from './visualizer/modes/pulse';
 import { RadialMode } from './visualizer/modes/radial';
+import { SpectrogramMode } from './visualizer/modes/spectrogram';
 import { SpectrumMode } from './visualizer/modes/spectrum';
 import { Visualizer } from './visualizer/renderer';
+import { YouTubePanel } from './visualizer/youtubePanel';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const config = validateConfig(applyQueryOverrides(createDefaultConfig(), location.search));
 const engine = new AudioCaptureEngine(config.ring, config.sampleRate);
-const visualizer = new Visualizer($('stage'), [new SpectrumMode(), new RadialMode(), new PulseMode()]);
+const visualizer = new Visualizer($('stage'), [
+  new SpectrumMode(),
+  new RadialMode(),
+  new PulseMode(),
+  new SpectrogramMode(),
+  new ParticlesMode(),
+]);
+const youtube = new YouTubePanel($('yt'));
+const savedTheme = localStorage.getItem('beatviz.theme');
+if (savedTheme) visualizer.setTheme(savedTheme);
 let pipeline = new AnalysisPipeline(config, engine.sampleRate);
 const timer = new FrameTimer();
 
@@ -28,7 +41,14 @@ const ui = {
   paused: false,
   visible: true,
   sourceKind: null as SourceKind | null,
+  autoCycle: false,
+  /** Beat count / time of the last automatic mode switch. */
+  autoBeat: 0,
+  autoTime: 0,
 };
+
+const AUTO_SWITCH_BEATS = 32;
+const AUTO_SWITCH_SECONDS = 20;
 
 function rebuildPipeline(): void {
   pipeline = new AnalysisPipeline(config, engine.sampleRate);
@@ -54,13 +74,14 @@ function notify(msg: string, isError = false): void {
 const fileInput = $<HTMLInputElement>('file-input');
 const startOverlay = $('start');
 
-async function startSource(kind: SourceKind, file?: File): Promise<void> {
+async function startSource(kind: SourceKind, file?: File, label?: string): Promise<void> {
   if (kind === 'file' && !file) {
     fileInput.click();
     return;
   }
   try {
-    await engine.start(kind, file);
+    await engine.start(kind, file, label);
+    if (kind !== 'youtube') youtube.close();
     ui.sourceKind = kind;
     ui.paused = false;
     rebuildPipeline();
@@ -72,6 +93,37 @@ async function startSource(kind: SourceKind, file?: File): Promise<void> {
   }
   controls.sync();
 }
+
+/** Open a YouTube link in the embedded player and analyse it via tab-audio capture. */
+function playYouTube(link: string): void {
+  const ref = parseYouTubeUrl(link);
+  if (!ref) {
+    notify('That does not look like a YouTube link (youtube.com/watch?v=…, youtu.be/…, /shorts/…).', true);
+    return;
+  }
+  youtube.open(ref);
+  // Already capturing this tab: just switch videos, no new permission prompt.
+  if (ui.sourceKind === 'youtube' && engine.status.running) {
+    rebuildPipeline();
+    notify('Now analyzing the new video');
+    return;
+  }
+  // Called synchronously from the click/submit gesture so the capture prompt is allowed.
+  void startSource('youtube', undefined, `YouTube · ${ref.id}`).then(() => {
+    if (ui.sourceKind !== 'youtube') {
+      notify('Video is playing, but tab audio was not shared, so it cannot be analyzed. Choose "This tab" and keep "Share tab audio" on.', true);
+    }
+  });
+  startOverlay.classList.add('hidden');
+}
+youtube.onClose = () => {
+  if (ui.sourceKind === 'youtube') notify('Player closed. Paste another link or pick a source.');
+};
+$<HTMLFormElement>('start-yt').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const v = $<HTMLInputElement>('start-yt-url').value;
+  if (v.trim()) playYouTube(v);
+});
 
 fileInput.addEventListener('change', () => {
   const f = fileInput.files?.[0];
@@ -97,8 +149,27 @@ note.textContent = globalThis.crossOriginIsolated
 // ------------------------------------------------------------------ controls
 const actions: ControlActions = {
   setSource: (k) => void startSource(k),
-  setMode: (id: VisualModeId) => visualizer.setMode(id),
-  cycleMode: () => visualizer.cycleMode(),
+  playYouTube,
+  setMode: (id: VisualModeId) => {
+    visualizer.setMode(id);
+    notify(visualizer.mode.label);
+  },
+  cycleMode: () => notify(visualizer.cycleMode().label),
+  setTheme: (id) => {
+    visualizer.setTheme(id);
+    localStorage.setItem('beatviz.theme', id);
+  },
+  cycleTheme: () => {
+    const t = visualizer.cycleTheme();
+    localStorage.setItem('beatviz.theme', t.id);
+    notify(`Theme: ${t.name}`);
+  },
+  toggleAutoCycle: () => {
+    ui.autoCycle = !ui.autoCycle;
+    ui.autoBeat = pipeline.snapshot.beat.beatCount;
+    ui.autoTime = performance.now();
+    notify(ui.autoCycle ? `Auto mode: new visual every ${AUTO_SWITCH_BEATS} beats` : 'Auto mode off');
+  },
   setGainDb: (db) => {
     ui.gainDb = db;
     pipeline.setGain(10 ** (db / 20));
@@ -143,6 +214,7 @@ const actions: ControlActions = {
     ui.visible = !ui.visible;
     hud.setVisible(ui.visible);
     controls.setVisible(ui.visible);
+    youtube.setVisible(ui.visible);
     $('help').style.display = ui.visible ? '' : 'none';
   },
   toggleFullscreen: () => {
@@ -153,6 +225,8 @@ const actions: ControlActions = {
 
 const getState = (): ControlState => ({
   mode: visualizer.mode.id,
+  theme: visualizer.theme.id,
+  autoCycle: ui.autoCycle,
   gainDb: ui.gainDb,
   releaseMs: config.smoothing.releaseMs,
   sensitivity: config.beat.thresholdMultiplier,
@@ -196,6 +270,20 @@ function frame(now: number): void {
     dspMs += 0.1 * (performance.now() - t0 - dspMs);
   }
 
+  if (ui.autoCycle && !ui.paused) {
+    const beat = pipeline.snapshot.beat;
+    if (beat.beatCount < ui.autoBeat) ui.autoBeat = beat.beatCount; // pipeline was rebuilt
+    const due = beat.locked
+      ? beat.beatCount - ui.autoBeat >= AUTO_SWITCH_BEATS
+      : now - ui.autoTime >= AUTO_SWITCH_SECONDS * 1000;
+    if (due) {
+      visualizer.cycleMode();
+      controls.sync();
+      ui.autoBeat = beat.beatCount;
+      ui.autoTime = now;
+    }
+  }
+
   visualizer.render(pipeline.snapshot, dtMs / 1000, now / 1000);
 
   if (ui.visible) {
@@ -226,6 +314,8 @@ function frame(now: number): void {
         latency,
         overruns: ring?.overruns ?? 0,
         modeLabel: visualizer.mode.label,
+        themeName: visualizer.theme.name,
+        autoCycle: ui.autoCycle,
       },
       now,
     );

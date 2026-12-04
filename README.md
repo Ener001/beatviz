@@ -1,18 +1,40 @@
 # BeatViz — real-time audio visualizer & beat analyzer
 
-Low-latency spectrum, onset and tempo analysis of live audio (microphone, system/tab
-loopback, audio files or a built-in synthetic groove), rendered at display refresh rate
+Low-latency spectrum, onset, tempo and musical-key analysis of live audio — a **YouTube
+link**, microphone, system/tab loopback, audio files or a built-in synthetic groove —
+rendered at display refresh rate in five switchable visual modes and five colour themes,
 with live telemetry.
 
 ```
 npm install
 npm run dev          # http://localhost:5173  → pick a source
-npm test             # 62 unit/integration tests (Vitest, headless, deterministic)
+npm test             # 88 unit/integration tests (Vitest, headless, deterministic)
 npm run analyze      # headless CLI: synthetic groove → BPM/onset/band report
 ```
 
-Requires Node ≥ 18 and a Chromium-based browser (Chrome/Edge) for system-audio capture;
-Firefox/Safari work for microphone, file and synthetic sources.
+Requires Node ≥ 18 and a Chromium-based browser (Chrome/Edge) for YouTube and system-audio
+capture; Firefox/Safari work for microphone, file and synthetic sources.
+
+> **Windows PowerShell:** if `npm` fails with *"running scripts is disabled on this
+> system"*, use `npm.cmd` instead (`npm.cmd install`, `npm.cmd run dev`), or allow local
+> scripts for your user once with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+
+## YouTube links
+
+Paste a link (watch, youtu.be, shorts, live, music.youtube.com, with or without `t=`) on the
+start screen or in the panel's YouTube field (`Y`), then press ▶:
+
+1. The video plays in YouTube's **official embedded player** (privacy-enhanced
+   `youtube-nocookie.com`), in a small floating window you can minimise.
+2. Chrome/Edge asks to share a tab: pick **This tab** and keep **Also share tab audio**
+   on. That audio goes through exactly the same capture worklet → ring → DSP path as a
+   microphone.
+3. Pasting another link while capturing just swaps the video — no new prompt.
+
+Nothing is downloaded, and no YouTube API key or third-party service is needed. Because the
+page is cross-origin isolated (for SharedArrayBuffer), the player iframe is created
+[`credentialless`](https://developer.chrome.com/blog/iframe-credentialless/), which is
+supported in Chromium browsers; the embed therefore runs signed-out.
 
 ---
 
@@ -44,17 +66,21 @@ src/
                    captureEngine.ts          AudioContext, sources (mic/system/file/synthetic), monitor
                    synthetic.ts              deterministic sine/sweep/impulse/click/drum-loop generators
                    wav.ts                    WAV decode/encode (CLI + tests)
+                   youtube.ts                YouTube URL parsing + privacy-enhanced embed URL
   dsp_analyzer/    fft.ts                    radix-2 FFT + amplitude-normalised magnitude spectrum
                    window.ts                 Hann / Blackman / rect, coherent gain, ENBW
                    bands.ts                  named bands, log-spaced bins, mel filterbank
                    envelope.ts               attack/release followers, transient/sustain split, AGC
                    onsetFeature.ts           log spectral flux (onset detection function)
                    spectralAnalyzer.ts       sliding-window frame analysis (all outputs preallocated)
+                   chroma.ts                 chromagram (8192-pt frame) + Krumhansl key / Camelot
   beat_tracker/    onsetDetector.ts          adaptive threshold + rising-edge peak picking
                    tempoEstimator.ts         ODF autocorrelation, comb + tempo prior, hysteresis
                    beatTracker.ts            phase-locked beat grid (PLL + flywheel)
   pipeline/        analysisPipeline.ts       ring → analyzer → tracker → smoothing → snapshot
-  visualizer/      renderer.ts, modes/{spectrum,radial,pulse}.ts, hud.ts, controls.ts
+  visualizer/      renderer.ts (stage: background, trails, beat zoom, vignette), theme.ts,
+                   modes/{spectrum,radial,pulse,spectrogram,particles}.ts,
+                   hud.ts, controls.ts, youtubePanel.ts
   main.ts          wiring + frame loop
 scripts/analyze.ts headless CLI (same pipeline, simulated real-time cadence)
 tests/             ring buffer, FFT/windows, bands/log/mel, envelopes, onsets/tempo/beats, pipeline, WAV
@@ -144,7 +170,11 @@ depend on this window.
    - Otherwise the flywheel fires at the predicted grid time, so beats continue through
      breaks.
    - Four consecutive off-grid onsets re-anchor the grid.
-8. **Smoothing for visuals:**
+8. **Key detection:** a separate 8192-point frame (5.9 Hz bins), recomputed every 50 ms,
+   gives a chromagram: bins 140 Hz–5 kHz are mapped to their nearest semitone with a cos²
+   weight. An 8 s EMA of it is correlated with the 24 rotations of the Krumhansl–Kessler
+   major/minor profiles. Shown as e.g. *A minor · 8A* (Camelot code, handy for DJ mixing).
+9. **Smoothing for visuals:**
    - Bars and bands use a fast attack (4 ms) and a user-set release (default 140 ms).
    - Each band also gets a **transient** value (fast envelope − slow envelope) and a
      **sustain** value (150/450 ms slow envelope). Visuals take their punch from transients
@@ -158,7 +188,10 @@ depend on this window.
 
 | Key | Action |
 |---|---|
-| `1` `2` `3` / `V` | Spectrum + waveform · Radial energy ring · Beat pulse + BPM HUD / cycle |
+| `1`–`5` / `V` | Spectrum · Radial ring · Pulse/BPM · Spectrogram · Particles / next mode |
+| `X` | Auto mode: switch visual every 32 beats (every 20 s when no tempo lock) |
+| `C` | Next colour theme (Neon, Sunset, Aurora, Fire, Ice — remembered between visits) |
+| `Y` | Focus the YouTube link field |
 | `Space` | Pause / resume (suspends the AudioContext) |
 | `T` `I` `L` `O` | Source: synthetic loop · microphone · system/tab loopback · open file (drag & drop also works) |
 | `↑` `↓` | Input gain ±1.5 dB (−24…+24) |
@@ -176,13 +209,24 @@ The same controls are available in the top-right panel. URL overrides:
 - **Radial mode:** mirrored mel spokes. The core breathes with sub/bass sustain and kicks
   on bass transients; the ring rotates once per 16 beats. A beat-phase marker runs around
   the core, and an outer arc shows the 5 bands.
+- **Spectrogram mode:** scrolling 12-second waterfall on a log-frequency axis, coloured with
+  the theme's colormap, with beat and onset ticks along the top. Time-based, so the axis
+  stays correct at any frame rate.
+- **Particle galaxy:** every beat fires a radial burst scaled by the kick; each band emits
+  particles in proportion to its transients (highs fly faster, die sooner); mids set the
+  swirl speed; long additive trails.
+- **Shared stage effects:** background lifted by bass body and beat flashes, a subtle
+  whole-scene zoom on beats, afterglow trails (radial, particles) and a vignette.
+- **Radial mode** additionally shows a 12-note chroma ring with the detected key's Camelot
+  code in the centre.
 - **Pulse mode:**
   - A beat orb shows the BPM, with a confidence arc and a beat-phase dot.
   - Per-band columns split sustain from transient.
   - A scrolling **onset-function graph** shows the adaptive threshold, onset ticks and beat
     markers. It's the analyzer's internals, live, and useful for tuning `k`.
+  - A chroma wheel around the orb, with the detected key under the BPM.
 
-**HUD telemetry:** BPM, confidence, stability, beat count, source and transport, sample
+**HUD telemetry:** BPM, confidence, stability, beat count, musical key, source and transport, sample
 rate, FFT, hop, window, FPS (average and worst frame per second), DSP ms per frame and per
 hop, ring backlog, context base/output latency, estimated latency, overruns and skipped
 audio, and per-band meters.
@@ -261,9 +305,20 @@ click tracks, seeded noise, and a seeded drum groove.
   - Backlog skip bounds latency.
   - Live parameter changes take effect.
   - DSP cost is under half the hop period.
+- **Key detection:** pure tones map to the right pitch class; a chromatic run identifies every
+  note; Camelot codes; a I–IV–V–I progression is C major, an i–iv–V–i progression is
+  A minor.
+- **YouTube links:** 12 URL forms parsed, invalid/foreign links rejected, `t=` offsets,
+  embed URL shape.
 - **Config validation, URL overrides, WAV round-trip.**
 
 ## Known limitations
+
+- YouTube capture needs Chrome or Edge (tab-audio sharing); you confirm the share prompt
+  each time capture starts. The embedded player plays signed-out, so age-restricted or
+  embedding-disabled videos will not play.
+- Key detection assumes Western tonal music; drums-only or atonal material gives a
+  low-confidence guess.
 
 - The tempo range is 70–180 BPM with a 120 BPM prior. Music outside that range is reported
   at the octave inside it (e.g. 174 drum & bass → 87). Adjust `beat.minBpm/maxBpm/preferredBpm`

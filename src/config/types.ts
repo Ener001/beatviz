@@ -8,8 +8,8 @@
 
 export type WindowType = 'hann' | 'blackman' | 'rect';
 export type FftSize = 512 | 1024 | 2048 | 4096 | 8192;
-export type SourceKind = 'mic' | 'system' | 'file' | 'synthetic';
-export type VisualModeId = 'spectrum' | 'radial' | 'pulse';
+export type SourceKind = 'mic' | 'system' | 'file' | 'synthetic' | 'youtube';
+export type VisualModeId = 'spectrum' | 'radial' | 'pulse' | 'spectrogram' | 'particles';
 
 export const BAND_NAMES = ['subBass', 'bass', 'lowMid', 'highMid', 'treble'] as const;
 export type BandName = (typeof BAND_NAMES)[number];
@@ -151,4 +151,18 @@ export interface LatencyInfo {
   ringBacklogMs: number;
   /** Estimated input -> pixels latency for transients, ms. */
   estimatedTotalMs: number;
+}
+
+export interface KeyEstimate {
+  /** Pitch class of the tonic, C = 0 .. B = 11. */
+  tonic: number;
+  minor: boolean;
+  /** e.g. "A minor". */
+  name: string;
+  /** Camelot wheel code used by DJs, e.g. "8A". */
+  camelot: string;
+  /** Pearson correlation with the winning key profile. */
+  correlation: number;
+  /** 0..1 heuristic: how clearly the winner beats the runner-up. */
+  confidence: number;
 }

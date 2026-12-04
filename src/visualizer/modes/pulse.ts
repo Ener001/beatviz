@@ -6,7 +6,9 @@
  *    beat markers - the analyzer's internals, live.
  */
 import { FLAG_BEAT, FLAG_ONSET } from '../../pipeline/analysisPipeline';
-import { frequencyHue, type FrameContext, type VisualMode } from '../renderer';
+import { PITCH_NAMES } from '../../dsp_analyzer/chroma';
+import { palette, rgbCss } from '../theme';
+import type { FrameContext, VisualMode } from '../renderer';
 
 export class PulseMode implements VisualMode {
   readonly id = 'pulse' as const;
@@ -14,7 +16,10 @@ export class PulseMode implements VisualMode {
   private graphMax = 0.05;
 
   draw(f: FrameContext): void {
-    const { ctx, width, height, snap } = f;
+    const { ctx, width, height, snap, theme } = f;
+    const bandDim = palette(theme, snap.bands.length, 0.85, -10);
+    const bandBright = palette(theme, snap.bands.length, 0.95, 12);
+    const bandFlash = palette(theme, snap.bands.length, 1, 25);
     const beat = snap.beat;
     // Leave room for the shortcut bar at the bottom and the HUD panel (≈350 px) at left.
     const bottomInset = width > 760 ? 44 : 8;
@@ -28,8 +33,8 @@ export class PulseMode implements VisualMode {
     const cy = areaH * 0.55;
     const orbR = r * (0.62 + 0.22 * snap.beatPulse + 0.08 * snap.onsetPulse);
     const g = ctx.createRadialGradient(cx, cy, orbR * 0.2, cx, cy, orbR);
-    g.addColorStop(0, `rgba(255, 120, 200, ${0.35 + 0.65 * snap.beatPulse})`);
-    g.addColorStop(1, `rgba(110, 80, 255, ${0.12 + 0.4 * snap.beatPulse})`);
+    g.addColorStop(0, rgbCss(theme.glow, 0.35 + 0.65 * snap.beatPulse));
+    g.addColorStop(1, rgbCss(theme.glow, 0.08 + 0.3 * snap.beatPulse));
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.arc(cx, cy, orbR, 0, Math.PI * 2);
@@ -42,7 +47,7 @@ export class PulseMode implements VisualMode {
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.strokeStyle = beat.locked ? '#7cf2c8' : '#f2c27c';
+    ctx.strokeStyle = beat.locked ? bandBright[2] : '#f2c27c';
     ctx.beginPath();
     ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, beat.confidence));
     ctx.stroke();
@@ -66,6 +71,29 @@ export class PulseMode implements VisualMode {
       cx,
       cy + r * 0.32,
     );
+    if (snap.key) {
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.fillText(`${snap.key.name} · ${snap.key.camelot}`, cx, cy + r * 0.52);
+    }
+
+    // Chroma wheel around the orb: 12 pitch-class segments.
+    const chroma = snap.chroma;
+    const segR = r + 16;
+    ctx.lineWidth = 7;
+    ctx.lineCap = 'butt';
+    ctx.font = '600 10px system-ui, sans-serif';
+    for (let c = 0; c < 12; c++) {
+      const a0 = (c / 12) * Math.PI * 2 - Math.PI / 2 - Math.PI / 12 + 0.04;
+      const a1 = a0 + Math.PI / 6 - 0.08;
+      const v = chroma[c];
+      ctx.strokeStyle = rgbCss(theme.glow, 0.1 + 0.85 * v * v);
+      ctx.beginPath();
+      ctx.arc(cx, cy, segR, a0, a1);
+      ctx.stroke();
+      const am = (a0 + a1) / 2;
+      ctx.fillStyle = snap.key?.tonic === c ? '#fff' : 'rgba(255,255,255,0.45)';
+      ctx.fillText(PITCH_NAMES[c], cx + Math.cos(am) * (segR + 14), cy + Math.sin(am) * (segR + 14));
+    }
 
     // --- Band columns ------------------------------------------------------------------
     const bands = snap.bands;
@@ -78,19 +106,20 @@ export class PulseMode implements VisualMode {
     for (let b = 0; b < bands.length; b++) {
       const x = colX0 + b * colW + colW * 0.15;
       const w = colW * 0.7;
-      const hue = frequencyHue(b / (bands.length - 1)).toFixed(0);
       ctx.fillStyle = 'rgba(255,255,255,0.05)';
       ctx.fillRect(x, colTop, w, colH);
       const sus = snap.bandSustain[b] * colH;
-      ctx.fillStyle = `hsla(${hue}, 70%, 45%, 0.85)`;
+      ctx.fillStyle = bandDim[b];
       ctx.fillRect(x, colBottom - sus, w, sus);
       const lvl = snap.bandLevels[b] * colH;
-      ctx.fillStyle = `hsla(${hue}, 90%, 70%, 0.9)`;
+      ctx.fillStyle = bandBright[b];
       ctx.fillRect(x, colBottom - lvl, w, 3);
       const tr = snap.bandTransients[b];
       if (tr > 0.02) {
-        ctx.fillStyle = `hsla(${hue}, 100%, 80%, ${tr})`;
+        ctx.globalAlpha = tr;
+        ctx.fillStyle = bandFlash[b];
         ctx.fillRect(x - 3, colBottom - lvl - tr * colH * 0.25, w + 6, tr * colH * 0.25);
+        ctx.globalAlpha = 1;
       }
       ctx.fillStyle = 'rgba(255,255,255,0.75)';
       ctx.fillText(bands[b].label, x + w / 2, colBottom + 14);
@@ -114,7 +143,7 @@ export class PulseMode implements VisualMode {
       const i = (snap.odfHead + k) % len;
       const fl = flags[i];
       if (fl & FLAG_BEAT) {
-        ctx.fillStyle = 'rgba(124, 242, 200, 0.55)';
+        ctx.fillStyle = rgbCss(theme.glow, 0.55);
         ctx.fillRect(k * dx, gy, 2, graphH);
       } else if (fl & FLAG_ONSET) {
         ctx.fillStyle = 'rgba(255, 140, 210, 0.5)';

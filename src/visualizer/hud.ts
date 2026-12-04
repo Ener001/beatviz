@@ -45,6 +45,8 @@ export interface HudInfo {
   latency: LatencyInfo;
   overruns: number;
   modeLabel: string;
+  themeName: string;
+  autoCycle: boolean;
 }
 
 export class Hud {
@@ -61,6 +63,7 @@ export class Hud {
       <div class="title"><span data-f="mode"></span><span class="badge" data-f="state"></span></div>
       <div class="bpm"><span data-f="bpm">--.-</span><small>BPM</small></div>
       ${row('lock', 'Tempo')}
+      ${row('key', 'Key')}
       ${row('source', 'Source')}
       ${row('analysis', 'Analysis')}
       <div class="sep"></div>
@@ -92,10 +95,12 @@ export class Hud {
       const el = this.fields.get(k);
       if (el && el.textContent !== v) el.textContent = v;
     };
-    set('mode', info.modeLabel);
+    set('mode', `${info.modeLabel}${info.autoCycle ? ' · auto' : ''} · ${info.themeName}`);
     set('state', info.paused ? 'PAUSED' : b.locked ? 'LOCKED' : 'LIVE');
     set('bpm', b.bpm > 0 ? b.bpm.toFixed(1) : '--.-');
     set('lock', `conf ${(b.confidence * 100).toFixed(0)}% · stab ${(b.stability * 100).toFixed(0)}% · beats ${b.beatCount}`);
+    const k = snap.key;
+    set('key', k ? `${k.name} · ${k.camelot} · ${(k.confidence * 100).toFixed(0)}%` : 'listening…');
     set('source', `${info.source} · ${info.transport}`);
     set(
       'analysis',

@@ -12,7 +12,7 @@
  */
 import type { SpscRingBuffer } from '../audio_capture/ringBuffer';
 import { DEFAULT_BANDS } from '../config/defaults';
-import type { AppConfig, BandDef, BeatState, SmoothingConfig } from '../config/types';
+import type { AppConfig, BandDef, BeatState, KeyEstimate, SmoothingConfig } from '../config/types';
 import { BeatTracker } from '../beat_tracker/beatTracker';
 import {
   AutoGain,
@@ -21,12 +21,14 @@ import {
   PulseEnvelope,
   TransientSustainSplitter,
 } from '../dsp_analyzer/envelope';
+import { ChromaAnalyzer } from '../dsp_analyzer/chroma';
 import { SpectralAnalyzer } from '../dsp_analyzer/spectralAnalyzer';
 
 export const ODF_HISTORY_SECONDS = 4;
 export const WAVEFORM_SAMPLES = 2048;
 export const FLAG_ONSET = 1;
 export const FLAG_BEAT = 2;
+const KEY_UPDATE_SECONDS = 0.5;
 
 export interface PipelineStats {
   hopsProcessed: number;
@@ -63,7 +65,15 @@ export interface AnalysisSnapshot {
   /** Flash envelopes for visuals, 0..1. */
   beatPulse: number;
   onsetPulse: number;
+  /** Total onsets detected (monotonic; lets renderers spot new onsets per frame). */
+  onsetCount: number;
+  /** [minHz, maxHz] covered by `spectrum` (log-spaced). */
+  frequencyRange: readonly [number, number];
   beat: BeatState;
+  /** Instantaneous chroma (12 pitch classes, C..B), strongest = 1. */
+  chroma: Float32Array;
+  /** Musical key from the long-term chroma profile (null until enough tonal content). */
+  key: KeyEstimate | null;
   /** Display offset currently applied by auto-gain (normalised units). */
   autoGainOffset: number;
   /** Circular ODF history for the onset graph. `odfHead` is the next write index. */
@@ -81,6 +91,7 @@ export class AnalysisPipeline {
   readonly sampleRate: number;
   readonly analyzer: SpectralAnalyzer;
   readonly beats: BeatTracker;
+  readonly chroma: ChromaAnalyzer;
   readonly snapshot: AnalysisSnapshot;
   readonly hopSeconds: number;
 
@@ -97,6 +108,7 @@ export class AnalysisPipeline {
   private readonly melScratch: Float32Array;
   private readonly bandScratch: Float32Array;
   private readonly now: () => number;
+  private sinceKeyUpdate = 0;
 
   constructor(config: AppConfig, sampleRate: number, bands: readonly BandDef[] = DEFAULT_BANDS) {
     this.config = structuredClone(config);
@@ -108,6 +120,7 @@ export class AnalysisPipeline {
     const frameRate = sampleRate / a.hopSize;
     this.beats = new BeatTracker(this.config.beat, frameRate);
     this.hopBuf = new Float32Array(a.hopSize);
+    this.chroma = new ChromaAnalyzer(sampleRate);
 
     this.spectrumEnv = new EnvelopeBank(a.logBinCount, sm.attackMs, sm.releaseMs);
     this.melEnv = new EnvelopeBank(a.melBinCount, sm.attackMs, sm.releaseMs);
@@ -135,7 +148,11 @@ export class AnalysisPipeline {
       rms: 0,
       beatPulse: 0,
       onsetPulse: 0,
+      onsetCount: 0,
+      frequencyRange: [a.minFreq, Math.min(a.maxFreq, sampleRate / 2)],
       beat: this.beats.state,
+      chroma: this.chroma.chroma,
+      key: null,
       autoGainOffset: 0,
       odfHistory: new Float32Array(historyLen),
       thresholdHistory: new Float32Array(historyLen),
@@ -185,6 +202,12 @@ export class AnalysisPipeline {
     const dt = hop.length / this.sampleRate;
     const snap = this.snapshot;
     const beat = this.beats.process(an.flux, an.timeSec);
+    this.chroma.push(hop, this.config.analyzer.gain);
+    this.sinceKeyUpdate += dt;
+    if (this.sinceKeyUpdate >= KEY_UPDATE_SECONDS) {
+      this.sinceKeyUpdate = 0;
+      this.snapshot.key = this.chroma.key();
+    }
 
     // Display values: auto-gain offset applied in the normalised dB domain.
     const sm = this.config.smoothing;
@@ -210,6 +233,7 @@ export class AnalysisPipeline {
     }
 
     if (beat.beat) this.beatPulse.trigger(1);
+    if (beat.onset) snap.onsetCount++;
     if (beat.onset) this.onsetPulse.trigger(Math.min(1, 0.4 + beat.onsetStrength / Math.max(1e-6, beat.threshold * 3)));
     snap.beatPulse = this.beatPulse.process(dt);
     snap.onsetPulse = this.onsetPulse.process(dt);

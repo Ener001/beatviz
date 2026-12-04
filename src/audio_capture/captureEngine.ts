@@ -111,10 +111,10 @@ export class AudioCaptureEngine {
     this.monitor = monitor;
   }
 
-  async start(kind: SourceKind, file?: File): Promise<void> {
+  async start(kind: SourceKind, file?: File, label?: string): Promise<void> {
     await this.init();
     const ctx = this.ctx!;
-    const next = await this.createSource(kind, ctx, file);
+    const next = await this.createSource(kind, ctx, file, label);
     this.stopSource();
     next.node.connect(this.worklet!);
     if (kind === 'file' || kind === 'synthetic') next.node.connect(this.monitor!);
@@ -166,7 +166,12 @@ export class AudioCaptureEngine {
     this.source = null;
   }
 
-  private async createSource(kind: SourceKind, ctx: AudioContext, file?: File): Promise<ActiveSource> {
+  private async createSource(
+    kind: SourceKind,
+    ctx: AudioContext,
+    file?: File,
+    label?: string,
+  ): Promise<ActiveSource> {
     switch (kind) {
       case 'mic': {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: RAW_CONSTRAINTS, video: false });
@@ -184,6 +189,24 @@ export class AudioCaptureEngine {
           throw new Error('No audio track shared. Tick "Share system audio" / "Share tab audio" in the picker.');
         }
         return this.fromStream(kind, ctx, stream, 'System / tab audio');
+      }
+      case 'youtube': {
+        // Capture this tab's own audio (the embedded YouTube player plays inside it).
+        const stream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: { ...RAW_CONSTRAINTS, suppressLocalAudioPlayback: false } as MediaTrackConstraints,
+          preferCurrentTab: true,
+          selfBrowserSurface: 'include',
+          surfaceSwitching: 'exclude',
+          systemAudio: 'exclude',
+        } as DisplayMediaStreamOptions);
+        if (stream.getAudioTracks().length === 0) {
+          stream.getTracks().forEach((t) => t.stop());
+          throw new Error('No audio shared. Choose "This tab" and keep "Also share tab audio" ticked.');
+        }
+        // The video track is kept alive (stopping it can end the whole capture session in
+        // some Chrome versions); it is simply never consumed.
+        return this.fromStream(kind, ctx, stream, label ?? 'YouTube');
       }
       case 'file': {
         if (!file) throw new Error('No file selected');

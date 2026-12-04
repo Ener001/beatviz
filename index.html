@@ -11,10 +11,16 @@
     <div id="hud" class="panel hud"></div>
     <div id="controls" class="panel controls"></div>
     <div id="help" class="help"></div>
+    <div id="yt" class="panel yt hidden"></div>
     <div id="start" class="start">
       <div class="start-card">
         <h1>BeatViz</h1>
-        <p>Real-time spectrum, onset &amp; tempo analysis. Pick an audio source to begin.</p>
+        <p>Real-time spectrum, beat, tempo &amp; key analysis. Paste a YouTube link or pick a source.</p>
+        <form class="start-yt" id="start-yt">
+          <input type="url" id="start-yt-url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off" spellcheck="false" />
+          <button type="submit">Play &amp; analyze</button>
+        </form>
+        <p class="start-note">YouTube plays in the official embedded player; Chrome/Edge then ask to share <b>this tab</b> with audio.</p>
         <div class="start-buttons">
           <button data-source="synthetic">Synthetic test loop</button>
           <button data-source="mic">Microphone</button>
