@@ -9,7 +9,7 @@
 export type WindowType = 'hann' | 'blackman' | 'rect';
 export type FftSize = 512 | 1024 | 2048 | 4096 | 8192;
 export type SourceKind = 'mic' | 'system' | 'file' | 'synthetic' | 'youtube';
-export type VisualModeId = 'spectrum' | 'radial' | 'pulse' | 'spectrogram' | 'particles';
+export type VisualModeId = 'spectrum' | 'radial' | 'pulse' | 'spectrogram' | 'particles' | 'rings';
 
 export const BAND_NAMES = ['subBass', 'bass', 'lowMid', 'highMid', 'treble'] as const;
 export type BandName = (typeof BAND_NAMES)[number];

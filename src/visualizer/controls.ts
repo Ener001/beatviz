@@ -54,10 +54,11 @@ export const MODES: readonly { id: VisualModeId; short: string }[] = [
   { id: 'pulse', short: 'Pulse/BPM' },
   { id: 'spectrogram', short: 'Spectrogram' },
   { id: 'particles', short: 'Particles' },
+  { id: 'rings', short: 'Ring Breaker' },
 ];
 
 export const SHORTCUTS: [string, string][] = [
-  ['1–5', 'Spectrum · Radial · Pulse · Spectrogram · Particles'],
+  ['1–6', 'Spectrum · Radial · Pulse · Spectrogram · Particles · Ring Breaker'],
   ['V', 'Next mode'],
   ['X', 'Auto mode (switch every 32 beats)'],
   ['C', 'Next colour theme'],

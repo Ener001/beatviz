@@ -188,7 +188,7 @@ depend on this window.
 
 | Key | Action |
 |---|---|
-| `1`–`5` / `V` | Spectrum · Radial ring · Pulse/BPM · Spectrogram · Particles / next mode |
+| `1`–`6` / `V` | Spectrum · Radial ring · Pulse/BPM · Spectrogram · Particles · Ring Breaker / next mode |
 | `X` | Auto mode: switch visual every 32 beats (every 20 s when no tempo lock) |
 | `C` | Next colour theme (Neon, Sunset, Aurora, Fire, Ice — remembered between visits) |
 | `Y` | Focus the YouTube link field |
@@ -215,6 +215,11 @@ The same controls are available in the top-right panel. URL overrides:
 - **Particle galaxy:** every beat fires a radial burst scaled by the kick; each band emits
   particles in proportion to its transients (highs fly faster, die sooner); mids set the
   swirl speed; long additive trails.
+- **Ring Breaker:** hundreds of thin concentric rings; balls bounce inside them under light
+  gravity and carve chunks out of every ring they hit until they escape (then the next level
+  starts). Beats kick the balls, shake and flash the screen; every 8 beats a new ball joins
+  (up to 6); ring brightness follows the spectrum. A centre counter tallies hits, with a
+  per-beat combo.
 - **Shared stage effects:** background lifted by bass body and beat flashes, a subtle
   whole-scene zoom on beats, afterglow trails (radial, particles) and a vignette.
 - **Radial mode** additionally shows a 12-note chroma ring with the detected key's Camelot

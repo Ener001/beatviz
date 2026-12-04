@@ -14,6 +14,7 @@ import { FrameTimer, Hud } from './visualizer/hud';
 import { ParticlesMode } from './visualizer/modes/particles';
 import { PulseMode } from './visualizer/modes/pulse';
 import { RadialMode } from './visualizer/modes/radial';
+import { RingBreakerMode } from './visualizer/modes/ringBreaker';
 import { SpectrogramMode } from './visualizer/modes/spectrogram';
 import { SpectrumMode } from './visualizer/modes/spectrum';
 import { Visualizer } from './visualizer/renderer';
@@ -29,6 +30,7 @@ const visualizer = new Visualizer($('stage'), [
   new PulseMode(),
   new SpectrogramMode(),
   new ParticlesMode(),
+  new RingBreakerMode(),
 ]);
 const youtube = new YouTubePanel($('yt'));
 const savedTheme = localStorage.getItem('beatviz.theme');
